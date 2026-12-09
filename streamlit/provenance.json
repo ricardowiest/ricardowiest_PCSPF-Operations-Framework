@@ -1,0 +1,9 @@
+{
+  "source_file": "PCSPF_v1_0_US_Operations_Toolkit_QA_Corrected.xlsx",
+  "sha256": "687790b8141c21f635585bcf2278055ab9ae4a8d17bd8689616d0e04d23c7caf",
+  "source_revision": "1.1 (corrective QA; filename says v1_0)",
+  "classification": "SYNTHETIC ONLY",
+  "as_of": "2026-11-09",
+  "transactions": 100,
+  "equipment_records": 12
+}
