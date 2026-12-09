@@ -4,12 +4,14 @@ import io
 import json
 import mimetypes
 from datetime import date
+from functools import partial
 
 import fitz
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+import data_entry as entry
 import engine as en
 import workbook as wb
 from reporting import build_report
@@ -24,8 +26,9 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 STYLE = """
 <style>
 .stMainBlockContainer {max-width: 1440px; padding-top: 2.5rem;}
-.pcspf-banner {background: linear-gradient(120deg,#102b41,#13414c); color:#fff;
-    border-radius:1rem; padding:clamp(1.2rem,4vw,2.8rem); margin:0 0 .35rem; }
+.pcspf-banner {background: radial-gradient(ellipse at top right,#1a5c5b,transparent 58%),
+    linear-gradient(120deg,#102b41,#163b4e); color:#fff; border:1px solid #1e5661;
+    border-radius:1rem; padding:clamp(1.2rem,4vw,2.5rem); margin:0 0 .35rem; }
 .pcspf-banner h1 {font-size:clamp(1.9rem,4vw,3rem); line-height:1.12;
     letter-spacing:-.04em; color:#fff; padding:.2rem 0 .5rem;}
 .pcspf-banner p {font-size:1.06rem; color:#d6e9ed; margin:0;}
@@ -67,7 +70,12 @@ LABELS = {
 
 @st.cache_data
 def load_reference():
-    return wb.read_inputs(), wb.source_text()
+    return wb.read_inputs()
+
+
+@st.cache_data
+def load_workbook_text():
+    return wb.source_text()
 
 
 @st.cache_data
@@ -153,17 +161,66 @@ def filter_dates(ui, data, column, label, key):
 
 
 def record_upload():
-    source_format = st.sidebar.radio("Import format", ["CSV ledgers", "Excel workbook"], horizontal=True)
-    if source_format == "Excel workbook":
-        file = st.sidebar.file_uploader("PCSPF workbook", type="xlsx", max_upload_size=15)
-        if file is not None:
-            return wb.read_inputs(file.getvalue())
-        return (pd.DataFrame(columns=wb.TX_FIELDS), pd.DataFrame(columns=wb.EQ_FIELDS))
-    result = []
-    for label, fields in (("Shipments", wb.TX_FIELDS), ("Equipment", wb.EQ_FIELDS)):
-        file = st.sidebar.file_uploader(f"{label} CSV", type="csv", max_upload_size=15)
-        result.append(en.read_csv(file.getvalue(), fields) if file else pd.DataFrame(columns=fields))
-    return result
+    with st.expander("Import from a file"):
+        source_format = st.radio("Import format", ["Excel workbook", "CSV ledgers"], horizontal=True)
+        with st.form("import_records"):
+            if source_format == "Excel workbook":
+                file = st.file_uploader("PCSPF workbook", type="xlsx", max_upload_size=15)
+            else:
+                uploads = {
+                    kind: st.file_uploader(f"{label} CSV", type="csv", max_upload_size=15)
+                    for kind, label in (("shipment", "Shipments"), ("equipment", "Equipment"))
+                }
+            replace = st.checkbox("Replace the records in the uploaded ledgers")
+            submitted = st.form_submit_button("Import records")
+        if submitted:
+            try:
+                if source_format == "Excel workbook":
+                    incoming = dict(zip(entry.LEDGER_FIELDS, wb.read_inputs(file.getvalue()))) if file else {}
+                else:
+                    incoming = {kind: en.read_csv(upload.getvalue(), entry.LEDGER_FIELDS[kind])
+                                for kind, upload in uploads.items() if upload is not None}
+                if not incoming:
+                    st.info("Choose at least one file to import.")
+                    return
+                entry.import_records(incoming, replace=replace)
+                st.session_state["import_notice"] = "File imported. Review and edit its records below."
+                st.rerun()
+            except ValueError as error:
+                st.error(str(error))
+
+
+def page_entry():
+    st.markdown("""<div class="pcspf-banner">
+    <small>Port-Corridor SME Performance Framework</small>
+    <h1>Enter your data</h1>
+    <p>Add shipments and equipment. Results update when records pass validation.</p>
+    </div>""", unsafe_allow_html=True)
+    if reference:
+        st.info("Select **My records** in the sidebar to start entering your own data.")
+        st.page_link(pages["overview"], label="View the synthetic reference dashboard")
+        return
+
+    st.caption("Changes are saved as you leave each field. Download the Excel workbook to keep a copy and resume later.")
+    if notice := st.session_state.pop("import_notice", ""):
+        st.success(notice)
+    record_upload()
+
+    shipments, equipment = st.tabs(["Shipments", "Equipment"], key="entry_tab", on_change="rerun")
+    with shipments:
+        if shipments.open:
+            st.caption("Enter 0 for any cost or fuel volume that does not apply. Leave Paid date blank for unpaid shipments.")
+            entry.render_editor("shipment", tx, alternative=alternative)
+    with equipment:
+        if equipment.open:
+            st.caption("Enter operating hours, volume and fuel for each equipment period.")
+            entry.render_editor("equipment", eq)
+
+    st.divider()
+    st.subheader("Download your results")
+    st.caption("The PDF summarizes validated results and review counts. Excel also includes your editable inputs and the rows that need review.")
+    report_downloads()
+    st.page_link(pages["overview"], label="Open dashboard", icon=":material/dashboard:")
 
 
 def page_start():
@@ -173,7 +230,9 @@ def page_start():
         label, _, _, description = start[row_index][:4]
         st.markdown(f"**{label.title()}**  \n{description}")
     st.info(start[38][0])
-    st.page_link(pages["qa"], label="Run the reference QA checks", icon=":material/fact_check:")
+    st.page_link(pages["entry"], label="Open data entry", icon=":material/edit_note:")
+    st.caption("Select Synthetic reference in the sidebar to run the original QA checks.")
+    st.page_link(pages["qa"], label="Open quality assurance", icon=":material/fact_check:")
     st.page_link(pages["reports"], label="Open reports and original documents", icon=":material/description:")
 
 
@@ -197,34 +256,58 @@ def dashboard_rows(summary):
 def page_overview():
     st.markdown("""<div class="pcspf-banner">
     <small>Port-Corridor SME Performance Framework</small>
-    <h1>Operations overview</h1>
-    <p>Shipment reconciliation, dispatch and direct contribution.</p>
+    <h1>Operations dashboard</h1>
+    <p>Review shipment performance, direct costs, receivables and equipment.</p>
     </div>""", unsafe_allow_html=True)
-    kpis([
-        ("Shipments", fmt(m["loads"])), ("Baseline ticket match", fmt(m["base_rate"], ".1%")),
-        ("Alternative ticket match", fmt(m["alt_rate"], ".1%")), ("Valid workbook records", fmt(m["valid"])),
-    ])
-    kpis([
-        ("Billed revenue", usd(m["revenue"])), ("Direct costs", usd(m["cost"])),
-        ("Direct contribution", usd(m["contribution"])), ("Baseline median (min)", fmt(m["base_median"], ",.1f")),
-    ])
-    left, right = st.columns(2)
-    with left:
-        st.subheader("Average dispatch time")
-        columns = ["base_mean", "alt_mean"] if alternative else ["base_mean"]
-        comparison(en.dispatch(view, alternative).iloc[:-1], columns, "Minutes", "overview_dispatch")
-    with right:
-        st.subheader("Ticket reconciliation")
-        matches = pd.DataFrame([
-            ("Baseline", m["base_matches"], m["loads"] - m["base_matches"]),
-            ("Alternative", m["alt_matches"], m["loads"] - m["alt_matches"]),
-        ][:2 if alternative else 1], columns=["Scenario", "Matched", "Unmatched"])
-        chart(px.bar(matches, x="Scenario", y=["Matched", "Unmatched"], barmode="stack",
-                     color_discrete_sequence=COLORS, labels={"value": "Shipments"}), "overview_matches")
-    st.subheader("Scenario analytics")
-    table(dashboard_rows(m), "dashboard")
+    if view.empty and eview.empty:
+        with st.container(border=True):
+            if valid_tx.empty and valid_eq.empty:
+                st.subheader("Your dashboard is ready for data")
+                st.write("Enter a shipment or equipment record. Once it passes validation, its results appear here.")
+                st.page_link(pages["entry"], label="Enter a record", icon=":material/edit_note:")
+            else:
+                st.subheader("No records match the current filters")
+                st.write("Adjust the dataset filters to review your results.")
+        return
+
+    if not view.empty:
+        receivables = en.receivable_metrics(view)
+        kpis([
+            ("Shipments", fmt(m["loads"])), ("Billed revenue", usd(m["revenue"])),
+            ("Direct contribution", usd(m["contribution"])), ("Outstanding receivables", usd(receivables["outstanding"])),
+        ])
+        kpis([
+            ("Baseline ticket match", fmt(m["base_rate"], ".1%")),
+            ("Alternative ticket match", fmt(m["alt_rate"], ".1%")),
+            ("Baseline median (min)", fmt(m["base_median"], ",.1f")), ("Direct costs", usd(m["cost"])),
+        ])
+        left, right = st.columns(2)
+        with left.container(border=True):
+            st.subheader("Average dispatch time")
+            columns = ["base_mean", "alt_mean"] if alternative else ["base_mean"]
+            comparison(en.dispatch(view, alternative).iloc[:-1], columns, "Minutes", "overview_dispatch")
+        with right.container(border=True):
+            st.subheader("Ticket reconciliation")
+            matches = pd.DataFrame([
+                ("Baseline", m["base_matches"], m["loads"] - m["base_matches"]),
+                ("Alternative", m["alt_matches"], m["loads"] - m["alt_matches"]),
+            ][:2 if alternative else 1], columns=["Scenario", "Matched", "Unmatched"])
+            chart(px.bar(matches, x="Scenario", y=["Matched", "Unmatched"], barmode="stack",
+                         color_discrete_sequence=COLORS, labels={"value": "Shipments"}), "overview_matches")
+        with st.expander("Workbook scenario totals"):
+            table(dashboard_rows(m), "dashboard")
+
+    if not eview.empty:
+        st.subheader("Equipment & fuel")
+        stats = en.equipment_metrics(eview)
+        kpis([
+            ("Equipment periods", fmt(stats["records"])), ("Operating hours", fmt(stats["hours"], ",.1f")),
+            ("Equipment utilization", fmt(stats["utilization"], ".1%")), ("Fuel cost", usd(stats["fuel_cost"])),
+        ])
+
     st.subheader("Full-ledger control alerts")
     kpis([
+        ("Valid workbook records", fmt(m["valid"])),
         ("Workbook integrity flags", fmt(tx.integrity.eq("CHECK").sum())),
         ("Duplicate shipment ID rows", fmt(tx.duplicate_id.sum())),
         ("Payments after review date", fmt(tx.as_of_warning.ne("").sum())),
@@ -236,7 +319,7 @@ def page_overview():
 def control_rows():
     original = texts["CONTROL"]
     return pd.DataFrame([
-        (original[5][0], original[5][1] if reference else "CUSTOM SANDBOX"),
+        (original[5][0], original[5][1] if reference else "MY RECORDS"),
         (original[6][0], review.isoformat()),
         (original[7][0], f"{liters_per_gallon:.12g}"),
         (original[8][0], str(original[8][1])),
@@ -259,9 +342,8 @@ def page_control():
     st.download_button("Excel input template", wb.write_tables({
         "TRANSACTIONS": pd.DataFrame(columns=wb.TX_FIELDS), "EQUIPMENT LOG": pd.DataFrame(columns=wb.EQ_FIELDS),
     }), "PCSPF_input_template.xlsx", mime=XLSX, on_click="ignore")
-    st.write("Select **Custom sandbox** in the sidebar and upload CSV ledgers or a PCSPF workbook. Use ISO dates and "
-             "timestamps in one consistent time zone. Enter one row per completed shipment. "
-             "The equipment ledger is optional for CSV imports.")
+    st.write("Open **Data entry** to fill in records or import CSV ledgers or a PCSPF workbook. Use ISO dates and "
+             "timestamps in one consistent time zone for files. Enter one row per completed shipment.")
     st.caption("Workbook commodity list · " + " · ".join(en.PRODUCTS))
     with st.expander("Reference workbook identity"):
         st.json(json.loads((wb.ROOT / "streamlit" / "provenance.json").read_text(encoding="utf-8")))
@@ -393,7 +475,7 @@ def page_qa():
         (st.success if passed == len(qa) else st.error)(f"{passed} / {len(qa)} original checks passed")
         table(qa, "reference_qa")
     else:
-        st.info("The 13 fixed reference checks apply to the synthetic reference dataset. Import controls are shown below.")
+        st.info("The checks below cover your records. Select Synthetic reference to run the 13 original workbook checks.")
     bad = tx.loc[~tx.eligible]
     equipment_bad = eq.loc[~eq.eligible]
     kpis([("Shipment review rows", fmt(len(bad))), ("Duplicate shipment rows", fmt(tx.duplicate_id.sum())),
@@ -459,17 +541,21 @@ def result_tables():
     return tables
 
 
+def report_downloads():
+    left, right = st.columns(2)
+    empty = raw_tx.empty and raw_eq.empty
+    pdf = partial(build_report, view, eview, tx, eq, review, reference, alternative, scope, qa, liters_per_gallon)
+    left.download_button("Download PDF report", pdf, "PCSPF_operations_results.pdf", "application/pdf",
+                         icon=":material/download:", type="primary", on_click="ignore", disabled=empty)
+    right.download_button("Download Excel workbook", lambda: wb.write_tables(result_tables()),
+                          "PCSPF_operations_results.xlsx", XLSX, icon=":material/download:",
+                          on_click="ignore", disabled=empty)
+
+
 def page_reports():
     st.title("Reports & documents")
     st.caption("Reports use the current shipment and equipment filters. QA covers the full input ledgers.")
-    left, right = st.columns(2)
-    if left.button("Prepare PDF report", type="primary"):
-        pdf = build_report(view, eview, tx, eq, review, reference, alternative, scope, qa, liters_per_gallon)
-        left.download_button("Download results PDF", pdf, "PCSPF_operations_results.pdf", "application/pdf",
-                             on_click="ignore")
-    if right.button("Prepare Excel export"):
-        right.download_button("Download results workbook", wb.write_tables(result_tables()),
-                              "PCSPF_operations_results.xlsx", XLSX, on_click="ignore")
+    report_downloads()
     st.subheader("Original document reader")
     pdfs = {label: path for label, path in wb.DOCUMENTS.items() if path.suffix == ".pdf"}
     choice = st.selectbox("Document", list(pdfs))
@@ -486,7 +572,8 @@ def page_reports():
 
 
 pages = {
-    "overview": st.Page(page_overview, title="Overview", icon=":material/dashboard:", default=True),
+    "entry": st.Page(page_entry, title="Data entry", icon=":material/edit_note:", default=True),
+    "overview": st.Page(page_overview, title="Dashboard", icon=":material/dashboard:", url_path="overview"),
     "shipments": st.Page(page_shipments, title="Shipments", icon=":material/local_shipping:"),
     "equipment": st.Page(page_equipment, title="Equipment & fuel", icon=":material/precision_manufacturing:"),
     "cost": st.Page(page_cost, title="Direct-cost model", icon=":material/payments:"),
@@ -501,7 +588,7 @@ pages = {
     "changes": st.Page(page_changes, title="Change log", icon=":material/history:"),
 }
 page = st.navigation({
-    "Operations": [pages[key] for key in ("overview", "shipments", "equipment", "cost", "dispatch", "receivables")],
+    "Operations": [pages[key] for key in ("entry", "overview", "shipments", "equipment", "cost", "dispatch", "receivables")],
     "Controls & reports": [pages[key] for key in ("control", "qa", "reports")],
     "Reference library": [pages[key] for key in ("start", "dictionary", "technical", "changes")],
 }, expanded=True)
@@ -509,59 +596,57 @@ page = st.navigation({
 st.markdown(STYLE, unsafe_allow_html=True)
 st.sidebar.header("PCSPF")
 st.sidebar.caption("Operations toolkit · Ricardo Lopes Wiest")
-mode = st.sidebar.radio("Dataset", ["Synthetic reference", "Custom sandbox"])
+mode = st.sidebar.radio("Dataset", ["My records", "Synthetic reference"])
 reference = mode == "Synthetic reference"
-filter_key = "reference" if reference else "custom"
-(reference_tx, reference_eq), texts = load_reference()
+filter_key = "reference" if reference else "my_records"
+texts = load_workbook_text()
 if reference:
-    raw_tx, raw_eq = reference_tx, reference_eq
+    raw_tx, raw_eq = load_reference()
     review = date.fromisoformat(en.AS_OF)
     alternative = True
     liters_per_gallon = en.LITERS_PER_GALLON
 else:
-    st.sidebar.caption("Use synthetic or anonymized records in the hosted sandbox.")
+    st.sidebar.caption("Use synthetic or anonymized records in this hosted workspace.")
     review = st.sidebar.date_input("Review date", value=date.today())
     alternative = st.sidebar.checkbox("Enable hypothetical alternative")
     liters_per_gallon = st.sidebar.number_input("Liters per U.S. gallon", min_value=0.01, max_value=100.0,
                                                value=en.LITERS_PER_GALLON, format="%.9f")
-    try:
-        raw_tx, raw_eq = record_upload()
-    except ValueError as error:
-        st.error(str(error))
-        st.stop()
+    raw_tx = entry.active_rows(entry.ledger("shipment"))
+    raw_eq = entry.active_rows(entry.ledger("equipment"))
 
-tx = en.transactions(raw_tx, review, alternative, liters_per_gallon)
-eq = en.equipment(raw_eq, liters_per_gallon)
+tx = en.transactions(raw_tx, review, alternative, liters_per_gallon).set_axis(raw_tx.index)
+eq = en.equipment(raw_eq, liters_per_gallon).set_axis(raw_eq.index)
 valid_tx = tx if reference else tx.loc[tx.eligible]
 valid_eq = eq if reference else eq.loc[eq.eligible]
 qa = en.reference_qa(tx, eq, texts["QA TESTS"]) if reference else None
 st.caption(f"{mode}  •  Review date {review.isoformat()}  •  USD and U.S. short tons")
 
-with st.expander("Dataset filters"):
-    shipment_panel, equipment_panel = st.tabs(["Shipments", "Equipment"])
-    commodities = select_values(shipment_panel, valid_tx, "product", "Commodity", f"{filter_key}_commodity")
-    shipment_assets = select_values(shipment_panel, valid_tx, "asset_id", "Shipment asset",
-                                    f"{filter_key}_shipment_asset")
-    dated_tx, service_range = filter_dates(shipment_panel, valid_tx, "service_date", "Shipment service dates",
-                                          f"{filter_key}_shipment_period")
-    view = subset(dated_tx, {"product": commodities, "asset_id": shipment_assets})
-    equipment_assets = select_values(equipment_panel, valid_eq, "asset_id", "Equipment asset",
-                                     f"{filter_key}_equipment_asset")
-    classes = select_values(equipment_panel, valid_eq, "equipment_class", "Equipment class",
-                            f"{filter_key}_equipment_class")
-    dated_eq, equipment_range = filter_dates(equipment_panel, valid_eq, "period_start", "Equipment periods",
-                                            f"{filter_key}_equipment_period")
-    eview = subset(dated_eq, {"asset_id": equipment_assets, "equipment_class": classes})
-st.caption(f"{len(view):,} of {len(tx):,} shipment rows  •  {len(eview):,} of {len(eq):,} equipment rows in scope")
-if not reference and (len(tx) > len(valid_tx) or len(eq) > len(valid_eq)):
-    st.warning("Flagged rows are excluded from custom analytics and remain available under Quality assurance.")
-
+view, eview = valid_tx, valid_eq
 scope_parts = []
-for label, values in (("Commodities", commodities), ("Shipment assets", shipment_assets),
-                      ("Service dates", service_range), ("Equipment assets", equipment_assets),
-                      ("Equipment classes", classes), ("Equipment periods", equipment_range)):
-    if values:
-        scope_parts.append(f"{label}: {', '.join(map(str, values))}")
+if page.url_path != pages["entry"].url_path:
+    with st.expander("Dataset filters"):
+        shipment_panel, equipment_panel = st.tabs(["Shipments", "Equipment"])
+        commodities = select_values(shipment_panel, valid_tx, "product", "Commodity", f"{filter_key}_commodity")
+        shipment_assets = select_values(shipment_panel, valid_tx, "asset_id", "Shipment asset",
+                                        f"{filter_key}_shipment_asset")
+        dated_tx, service_range = filter_dates(shipment_panel, valid_tx, "service_date", "Shipment service dates",
+                                              f"{filter_key}_shipment_period")
+        view = subset(dated_tx, {"product": commodities, "asset_id": shipment_assets})
+        equipment_assets = select_values(equipment_panel, valid_eq, "asset_id", "Equipment asset",
+                                         f"{filter_key}_equipment_asset")
+        classes = select_values(equipment_panel, valid_eq, "equipment_class", "Equipment class",
+                                f"{filter_key}_equipment_class")
+        dated_eq, equipment_range = filter_dates(equipment_panel, valid_eq, "period_start", "Equipment periods",
+                                                f"{filter_key}_equipment_period")
+        eview = subset(dated_eq, {"asset_id": equipment_assets, "equipment_class": classes})
+    st.caption(f"{len(view):,} of {len(tx):,} shipment rows  •  {len(eview):,} of {len(eq):,} equipment rows in scope")
+    if not reference and (len(tx) > len(valid_tx) or len(eq) > len(valid_eq)):
+        st.warning("Rows needing review are excluded from results and listed under Quality assurance.")
+    for label, values in (("Commodities", commodities), ("Shipment assets", shipment_assets),
+                          ("Service dates", service_range), ("Equipment assets", equipment_assets),
+                          ("Equipment classes", classes), ("Equipment periods", equipment_range)):
+        if values:
+            scope_parts.append(f"{label}: {', '.join(map(str, values))}")
 scope = " | ".join(scope_parts) if scope_parts else "Scope: all eligible shipment and equipment records"
 m = en.metrics(view, alternative)
 page.run()

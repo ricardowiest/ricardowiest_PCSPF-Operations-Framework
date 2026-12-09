@@ -27,7 +27,7 @@ In [Streamlit Community Cloud](https://share.streamlit.io/), create an app using
 | Original worksheet | Application page |
 | --- | --- |
 | START HERE | Start here |
-| DASHBOARD | Overview |
+| DASHBOARD | Dashboard |
 | CONTROL | Control center |
 | TRANSACTIONS | Shipments |
 | EQUIPMENT LOG | Equipment & fuel |
@@ -41,17 +41,18 @@ In [Streamlit Community Cloud](https://share.streamlit.io/), create an app using
 
 **Technical notes** includes the source formulas and cell addresses. **Reports & documents** includes a PDF reader and reports based on the current filters. CSV tables can be downloaded individually. The Excel export includes the complete source ledgers for reimport, filtered calculations, controls, receivable indicators and full-ledger exceptions. It also includes the 13 checks in reference mode.
 
-## Import and filters
+## Enter data and download results
 
-1. Download the CSV or Excel input templates from **Control center**.
-2. Select **Custom sandbox**, choose a review date, and select CSV or XLSX. CSV accepts separate shipment and equipment ledgers. XLSX accepts the original PCSPF layout or the app template, with sheets named `TRANSACTIONS` and `EQUIPMENT LOG`.
-3. Supply one record per completed shipment. Use the workbook’s controlled commodity list and ISO dates or local timestamps in a consistent time zone. Alternative inputs are required when the hypothetical scenario is enabled. Enter blank paid dates for unpaid invoices.
-4. Inspect **Quality assurance** for skipped records and then apply filters by commodity, shipment asset or service date, and separately by equipment asset, class or period.
-5. Use **Reports & documents** to prepare and download a PDF or an Excel snapshot.
+1. The app opens on **Data entry** in **My records**, with blank shipment and equipment fields. Enter one record per completed shipment or equipment period. Use **Add shipment** or **Add equipment record** for another record. Select an existing record to edit it.
+2. The app saves each committed field to the current session and validates the record immediately. Live results include only records that pass validation. Open **Quality assurance** to review all flagged records and **Dashboard** to explore and filter the validated results.
+3. Use **Download your results** at the end of **Data entry** to download a PDF summary or an Excel workbook with your records, calculated results, and review details. Reimport that workbook to resume in another session.
+4. To upload existing data, open **Import from a file** on **Data entry**. Imports append by default. Select the replacement option to replace only the ledgers present in the upload. Download CSV and Excel templates from **Control center**.
+
+CSV accepts separate shipment and equipment ledgers. XLSX accepts the original PCSPF layout or the app template, with sheets named `TRANSACTIONS` and `EQUIPMENT LOG`. Use the workbook’s controlled commodity list and ISO dates or local timestamps in a consistent time zone. Alternative inputs are required when the hypothetical scenario is enabled. Leave paid dates blank for unpaid invoices.
 
 XLSX imports read source inputs as literal values. The app computes formula columns from those inputs. Uploads are limited to 15 MiB per file and 50,000 input records per ledger. Upload synthetic or anonymized data on public deployments. The app keeps data for the current session and does not write uploads to disk.
 
-The reference uses the workbook review date of **2026-11-09**. The workbook marks all present payment dates as `PAID`, including 21 dates after that review date. The app shows those rows in QA and includes them in the original reference results. Custom analytics exclude invalid rows, duplicate shipment or equipment IDs, and payments after the selected review date. The exception ledgers retain the affected rows.
+Select **Synthetic reference** from the sidebar to inspect the original example and the 13 workbook QA checks. This mode uses the workbook review date of **2026-11-09**. The workbook marks all present payment dates as `PAID`, including 21 dates after that review date. The app shows those rows in QA and includes them in the original reference results. In **My records**, results exclude invalid rows, duplicate shipment or equipment IDs, and payments after the selected review date. The exception ledgers retain the affected rows.
 
 ## Reference results
 

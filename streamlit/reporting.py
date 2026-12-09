@@ -60,7 +60,7 @@ def build_report(view, equipment, full_tx, full_eq, review, reference, alternati
     summary = en.metrics(view, alternative)
     paragraph("PCSPF | Operations results", "title")
     paragraph("Port-Corridor SME Performance Framework · Ricardo Lopes Wiest")
-    label = "Synthetic reference" if reference else "Custom sandbox"
+    label = "Synthetic reference" if reference else "My records"
     paragraph(f"{label} · Review date {review.isoformat()} · USD and U.S. short tons")
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     paragraph(f"Generated {timestamp} UTC · {len(view)} of {len(full_tx)} shipment rows · "
@@ -122,15 +122,17 @@ def build_report(view, equipment, full_tx, full_eq, review, reference, alternati
         ("Duplicate shipment ID rows", full_tx.duplicate_id.sum()),
         ("Payments after review date", full_tx.as_of_warning.ne("").sum()),
         ("Original equipment integrity exceptions", full_eq.integrity.eq("CHECK").sum()),
-        ("Shipment rows flagged by import controls", (~full_tx.eligible).sum()),
-        ("Equipment rows flagged by import controls", (~full_eq.eligible).sum()),
+        ("Shipment rows needing review", (~full_tx.eligible).sum()),
+        ("Equipment rows needing review", (~full_eq.eligible).sum()),
     ], [350, 142])
     if qa is not None:
         paragraph(f"Original reference QA · {qa.result.eq('PASS').sum()} / {len(qa)} passed")
         grid(["Original test", "Observed", "Expected", "Result"], [
             (row.test, fmt(row.observed), fmt(row.expected), row.result) for row in qa.itertuples()
         ], [277, 76, 76, 63])
-    paragraph("Scope of verification: internal calculations using the original synthetic reference.")
+        paragraph("Scope of verification: internal calculations using the original synthetic reference.")
+    else:
+        paragraph("Results include records that pass validation. Download the Excel workbook for the individual rows needing review.")
 
     def footer(canvas, document):
         canvas.setStrokeColor(TEAL)
