@@ -20,6 +20,9 @@ AR_STATUSES = ["PAID", "OPEN", "OVERDUE"]
 DATE_PATTERN = r"\d{4}-\d{2}-\d{2}"
 TIME_PATTERN = r"(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)?"
 INVALID_CELL_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+# Leave room to sum the largest ledger and then combine its three cost totals.
+NUMERIC_LIMIT = np.finfo(np.float64).max / (4 * MAX_ROWS)
+NUMERIC_RANGE_MESSAGE = "A number or calculated value is too large to calculate safely"
 
 
 def read_csv(content, fields):
@@ -53,16 +56,19 @@ def prepare(raw, fields, numeric, dates):
     source = source.loc[active].reset_index(drop=True)
     data = source.copy()
     for column in numeric:
-        data[column] = pd.to_numeric(source[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        data[column] = pd.to_numeric(source[column], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
     for column in dates:
         text = source[column].str.strip()
         pattern = DATE_PATTERN + TIME_PATTERN
-        data[column] = pd.to_datetime(text.where(text.str.fullmatch(pattern)), format="mixed", errors="coerce")
+        parsed = pd.to_datetime(text.where(text.str.fullmatch(pattern)), format="mixed", errors="coerce")
+        # Microseconds preserve input precision and keep widely separated dates subtractable.
+        data[column] = parsed.astype("datetime64[us]")
     return data, source
 
 
 def ratio(numerator, denominator):
-    return numerator.div(denominator.where(denominator.gt(0)))
+    with np.errstate(over="ignore", invalid="ignore"):
+        return numerator.div(denominator.where(denominator.gt(0)))
 
 
 def scalar_ratio(numerator, denominator):
@@ -83,6 +89,12 @@ def issue_text(index, rules):
     return flags
 
 
+def mask_out_of_range(data, inputs, outputs):
+    outside = data[inputs + outputs].abs().gt(NUMERIC_LIMIT).any(axis=1)
+    data.loc[outside, outputs] = np.nan
+    return outside
+
+
 def transactions(raw, as_of=AS_OF, alternative=True, liters_per_gallon=LITERS_PER_GALLON):
     data, source = prepare(raw, TX_FIELDS, TX_NUM, TX_DATE)
     review = pd.Timestamp(as_of)
@@ -97,13 +109,17 @@ def transactions(raw, as_of=AS_OF, alternative=True, liters_per_gallon=LITERS_PE
     data["match_alt"] = (tickets.ne("") & tickets.eq(data.invoice_ref_alt.str.casefold())).astype(int) if alternative else np.nan
     data["base_minutes"] = minutes(data.arrival, data.departure_base)
     data["alt_minutes"] = minutes(data.arrival, data.departure_alt) if alternative else np.nan
-    data["expected_revenue"] = data.quantity_tons.fillna(0) * data.quoted_rate.fillna(0)
-    data["pricing_variance"] = data.billed_revenue.fillna(0) - data.expected_revenue
-    data["direct_cost"] = data[["material_cost", "freight_cost", "other_direct_cost"]].sum(axis=1)
-    data["contribution"] = data.billed_revenue.fillna(0) - data.direct_cost
-    data["margin"] = ratio(data.contribution, data.billed_revenue)
-    data["fuel_lph"] = ratio(data.fuel_liters.fillna(0), data.equipment_hours)
-    data["fuel_gph"] = data.fuel_lph / liters_per_gallon
+    with np.errstate(over="ignore", invalid="ignore"):
+        data["expected_revenue"] = data.quantity_tons.fillna(0) * data.quoted_rate.fillna(0)
+        data["pricing_variance"] = data.billed_revenue.fillna(0) - data.expected_revenue
+        data["direct_cost"] = data[["material_cost", "freight_cost", "other_direct_cost"]].sum(axis=1)
+        data["contribution"] = data.billed_revenue.fillna(0) - data.direct_cost
+        data["margin"] = ratio(data.contribution, data.billed_revenue)
+        data["fuel_lph"] = ratio(data.fuel_liters.fillna(0), data.equipment_hours)
+        data["fuel_gph"] = data.fuel_lph / liters_per_gallon
+    out_of_range = mask_out_of_range(data, TX_NUM, [
+        "expected_revenue", "pricing_variance", "direct_cost", "contribution", "margin", "fuel_lph", "fuel_gph",
+    ])
     data["collection_days"] = (data.paid_date - data.invoice_date).dt.total_seconds() / 86_400
     effective_date = data.paid_date.fillna(review)
     data["days_past_due"] = ((effective_date - data.due_date).dt.total_seconds() / 86_400).clip(lower=0)
@@ -140,6 +156,7 @@ def transactions(raw, as_of=AS_OF, alternative=True, liters_per_gallon=LITERS_PE
         (data[dates].isna().any(axis=1), "Missing or invalid required date"),
         (data[TX_NUM].isna().any(axis=1), "Missing or invalid numeric input"),
         (data[TX_NUM].lt(0).any(axis=1), "Negative numeric input"),
+        (out_of_range, NUMERIC_RANGE_MESSAGE),
         (data.quantity_tons.le(0), "Quantity must be positive"),
         (data.equipment_hours.le(0), "Equipment hours must be positive"),
         (data.departure_base.lt(data.arrival), "Baseline departure precedes arrival"),
@@ -159,14 +176,17 @@ def transactions(raw, as_of=AS_OF, alternative=True, liters_per_gallon=LITERS_PE
 
 def equipment(raw, liters_per_gallon=LITERS_PER_GALLON):
     data, source = prepare(raw, EQ_FIELDS, EQ_NUM, ["period_start"])
-    data["total_hours"] = data.productive_hours.fillna(0) + data.idle_hours.fillna(0)
-    data["utilization"] = ratio(data.productive_hours.fillna(0), data.total_hours)
-    data["fuel_lph"] = ratio(data.fuel_liters.fillna(0), data.total_hours)
-    data["fuel_gph"] = data.fuel_lph / liters_per_gallon
-    data["fuel_cost"] = data.fuel_liters.fillna(0) * data.fuel_rate.fillna(0)
-    data["fuel_cost_per_ton"] = ratio(data.fuel_cost, data.tons_handled)
+    with np.errstate(over="ignore", invalid="ignore"):
+        data["total_hours"] = data.productive_hours.fillna(0) + data.idle_hours.fillna(0)
+        data["utilization"] = ratio(data.productive_hours.fillna(0), data.total_hours)
+        data["fuel_lph"] = ratio(data.fuel_liters.fillna(0), data.total_hours)
+        data["fuel_gph"] = data.fuel_lph / liters_per_gallon
+        data["fuel_cost"] = data.fuel_liters.fillna(0) * data.fuel_rate.fillna(0)
+        data["fuel_cost_per_ton"] = ratio(data.fuel_cost, data.tons_handled)
     original_check = (data[["productive_hours", "idle_hours", "fuel_liters", "fuel_rate"]].lt(0).any(axis=1)
                       | data.tons_handled.fillna(0).le(0) | data.total_hours.le(0))
+    out_of_range = mask_out_of_range(data, EQ_NUM, ["total_hours", "utilization", "fuel_lph", "fuel_gph",
+                                                    "fuel_cost", "fuel_cost_per_ton"])
     data["integrity"] = np.where(original_check, "CHECK", "PASS")
     data[EQ_OUTPUTS] = data[EQ_OUTPUTS].where(data.record_id.ne(""), axis=0)
     data["integrity_issues"] = issue_text(data.index, [
@@ -175,6 +195,7 @@ def equipment(raw, liters_per_gallon=LITERS_PER_GALLON):
         (data.period_start.isna(), "Missing or invalid period"),
         (data[EQ_NUM].isna().any(axis=1), "Missing or invalid numeric input"),
         (data[EQ_NUM].lt(0).any(axis=1), "Negative numeric input"),
+        (out_of_range, NUMERIC_RANGE_MESSAGE),
         (data.total_hours.le(0), "Total hours must be positive"),
         (data.tons_handled.le(0), "Tons must be positive"),
         (data.record_id.ne("") & data.record_id.str.casefold().duplicated(keep=False), "Duplicate equipment record"),
@@ -217,8 +238,8 @@ def cost_model(data):
     groups = with_total(groups, "ALL COMMODITIES", groups.columns[1:])
     groups["direct_cost"] = groups[["material", "freight", "other"]].sum(axis=1)
     groups["contribution"] = groups.billed - groups.direct_cost
-    groups["margin"] = ratio(groups.contribution, groups.billed)
-    groups["contribution_per_ton"] = ratio(groups.contribution, groups.volume)
+    groups["margin"] = ratio(groups.contribution, groups.billed).replace([np.inf, -np.inf], np.nan)
+    groups["contribution_per_ton"] = ratio(groups.contribution, groups.volume).replace([np.inf, -np.inf], np.nan)
     return groups
 
 

@@ -173,21 +173,22 @@ def record_upload():
                 }
             replace = st.checkbox("Replace the records in the uploaded ledgers")
             submitted = st.form_submit_button("Import records")
-        if submitted:
-            try:
-                if source_format == "Excel workbook":
-                    incoming = dict(zip(entry.LEDGER_FIELDS, wb.read_inputs(file.getvalue()))) if file else {}
-                else:
-                    incoming = {kind: en.read_csv(upload.getvalue(), entry.LEDGER_FIELDS[kind])
-                                for kind, upload in uploads.items() if upload is not None}
-                if not incoming:
-                    st.info("Choose at least one file to import.")
-                    return
-                entry.import_records(incoming, replace=replace)
-                st.session_state["import_notice"] = "File imported. Review and edit its records below."
-                st.rerun()
-            except ValueError as error:
-                st.error(str(error))
+    if not submitted:
+        return
+    try:
+        if source_format == "Excel workbook":
+            incoming = dict(zip(entry.LEDGER_FIELDS, wb.read_inputs(file.getvalue()))) if file else {}
+        else:
+            incoming = {kind: en.read_csv(upload.getvalue(), entry.LEDGER_FIELDS[kind])
+                        for kind, upload in uploads.items() if upload is not None}
+        if not incoming:
+            st.info("Choose at least one file to import.")
+            return
+        entry.import_records(incoming, replace=replace)
+        st.session_state["import_notice"] = "File imported. Review and edit its records below."
+        st.rerun()
+    except ValueError as error:
+        st.error(str(error))
 
 
 def page_entry():
@@ -462,6 +463,7 @@ def page_receivables():
     table(summary, "receivables_summary")
     status = st.selectbox("Receivable status", ["All statuses", *en.AR_STATUSES])
     rows = view if status == "All statuses" else view.loc[view.receivable_status.eq(status)]
+    st.caption(f"{len(rows):,} matching receivable rows")
     table(rows[["shipment_id", "commodity", "invoice_date", "due_date", "paid_date", "billed_revenue",
                 "receivable_status", "days_past_due", "collection_days", "as_of_warning"]], "receivables_detail")
     st.caption("Mean paid collection time measures payment lag. DSO requires a separate credit-sales denominator.")
