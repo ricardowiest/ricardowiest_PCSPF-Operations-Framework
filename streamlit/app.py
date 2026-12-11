@@ -98,7 +98,7 @@ def kpis(items):
         column.metric(label, value)
 
 
-def table(data, name, *, export=True, height="auto"):
+def table(data, name, *, export=True, height="auto", csv_label="Export CSV"):
     config = {}
     for column in data:
         label = LABELS.get(column, column.replace("_", " ").title())
@@ -112,7 +112,7 @@ def table(data, name, *, export=True, height="auto"):
             config[column] = st.column_config.Column(label)
     st.dataframe(data, hide_index=True, width="stretch", column_config=config, height=height)
     if export:
-        st.download_button("Export CSV", en.csv_bytes(data.drop(columns="product", errors="ignore")),
+        st.download_button(csv_label, en.csv_bytes(data.drop(columns="product", errors="ignore")),
                            file_name=f"{name}.csv", mime="text/csv", key=f"csv_{name}", on_click="ignore")
 
 
@@ -173,21 +173,22 @@ def record_upload():
                 }
             replace = st.checkbox("Replace the records in the uploaded ledgers")
             submitted = st.form_submit_button("Import records")
-        if submitted:
-            try:
-                if source_format == "Excel workbook":
-                    incoming = dict(zip(entry.LEDGER_FIELDS, wb.read_inputs(file.getvalue()))) if file else {}
-                else:
-                    incoming = {kind: en.read_csv(upload.getvalue(), entry.LEDGER_FIELDS[kind])
-                                for kind, upload in uploads.items() if upload is not None}
-                if not incoming:
-                    st.info("Choose at least one file to import.")
-                    return
-                entry.import_records(incoming, replace=replace)
-                st.session_state["import_notice"] = "File imported. Review and edit its records below."
-                st.rerun()
-            except ValueError as error:
-                st.error(str(error))
+    if not submitted:
+        return
+    try:
+        if source_format == "Excel workbook":
+            incoming = dict(zip(entry.LEDGER_FIELDS, wb.read_inputs(file.getvalue()))) if file else {}
+        else:
+            incoming = {kind: en.read_csv(upload.getvalue(), entry.LEDGER_FIELDS[kind])
+                        for kind, upload in uploads.items() if upload is not None}
+        if not incoming:
+            st.info("Choose at least one file to import.")
+            return
+        entry.import_records(incoming, replace=replace)
+        st.session_state["import_notice"] = "File imported. Review and edit its records below."
+        st.rerun()
+    except ValueError as error:
+        st.error(str(error))
 
 
 def page_entry():
@@ -373,7 +374,6 @@ def page_shipments():
             rows.shipment_id.str.contains(query, case=False, regex=False)
             | rows.load_ticket_id.str.contains(query, case=False, regex=False)
         ]
-    st.caption(f"{len(rows):,} matching shipment rows")
     compact, full = st.tabs(["Reconciliation", "All source and calculated fields"])
     with compact:
         table(rows[["shipment_id", "service_date", "commodity", "load_ticket_id", "invoice_ref_base",
@@ -382,6 +382,7 @@ def page_shipments():
     with full:
         table(rows[wb.TX_FIELDS + wb.TX_OUTPUTS + ["integrity_issues", "as_of_warning", "eligible"]],
               "shipments_calculated", height=420)
+    st.caption(f"{len(rows):,} matching shipment rows")
 
 
 def page_equipment():
@@ -462,8 +463,11 @@ def page_receivables():
     table(summary, "receivables_summary")
     status = st.selectbox("Receivable status", ["All statuses", *en.AR_STATUSES])
     rows = view if status == "All statuses" else view.loc[view.receivable_status.eq(status)]
+    export_status = "all" if status == "All statuses" else status.lower()
     table(rows[["shipment_id", "commodity", "invoice_date", "due_date", "paid_date", "billed_revenue",
-                "receivable_status", "days_past_due", "collection_days", "as_of_warning"]], "receivables_detail")
+                "receivable_status", "days_past_due", "collection_days", "as_of_warning"]], "receivables_detail",
+          csv_label=f"Export {export_status} receivables CSV")
+    st.caption(f"Receivables in view · {len(rows):,}")
     st.caption("Mean paid collection time measures payment lag. DSO requires a separate credit-sales denominator.")
 
 

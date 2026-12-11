@@ -62,11 +62,11 @@ def read_ledger(book, title, fields, original_header):
     if title not in book.sheetnames:
         raise ValueError(f"Missing {title} sheet.")
     sheet = book[title]
-    first_row = next(sheet.iter_rows(min_row=1, max_row=1, max_col=len(fields), values_only=True))
+    first_row = next(sheet.iter_rows(min_row=1, max_row=1, max_col=len(fields), values_only=True), ())
     if list(first_row) == fields:
         start = 2
     else:
-        header = next(sheet.iter_rows(min_row=6, max_row=6, max_col=len(fields), values_only=True))
+        header = next(sheet.iter_rows(min_row=6, max_row=6, max_col=len(fields), values_only=True), ())
         if header != original_header:
             raise ValueError(f"{title} headers must match the original PCSPF workbook or the app template.")
         start = 7
